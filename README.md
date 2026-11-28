@@ -1,7 +1,7 @@
 # spike-engine 
 
-1. XOR
-2. MNIST
-3. CIFAR-10
-4. CIFAR-100
-5. CartPole
+1. MNIST
+2. CIFAR-10
+3. CIFAR-100
+4. CartPole
+5. Lunar Lander
