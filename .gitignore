@@ -4,4 +4,4 @@ data
 
 src
 !src/main.cpp
-!src/example
+!src/example/
