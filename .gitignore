@@ -2,6 +2,6 @@
 build
 data
 
-src
+src/*
 !src/main.cpp
 !src/example/
