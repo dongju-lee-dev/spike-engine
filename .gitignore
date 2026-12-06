@@ -1,4 +1,7 @@
 .vscode
 build
+data
+
 src
 !src/main.cpp
+!src/example
