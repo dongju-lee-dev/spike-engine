@@ -7,6 +7,7 @@
 #include <vector>
 #include <iomanip>
 #include <iostream>
+#include <functional>
 
 #include "snn/network/network.hpp"
 #include "snn/io/loader/loader.hpp"
@@ -19,7 +20,10 @@ namespace snn
     class Engine
     {
     public:
-        std::unique_ptr<Loader> loader_;
+        using TestFn = std::function<float(const std::any &, const std::any &)>;
+
+        std::unique_ptr<Loader> loader_train_;
+        std::unique_ptr<Loader> loader_test_;
         std::unique_ptr<Encoder> encoder_;
         std::unique_ptr<Decoder> decoder_;
         std::unique_ptr<Network> network_;
@@ -27,12 +31,14 @@ namespace snn
         std::vector<std::unique_ptr<LearningRule>> learning_rules_;
 
         Engine(
-            std::unique_ptr<Loader> loader,
+            std::unique_ptr<Loader> loader_train,
+            std::unique_ptr<Loader> loader_test,
             std::unique_ptr<Encoder> encoder,
             std::unique_ptr<Decoder> decoder,
             std::unique_ptr<Network> network,
             std::vector<std::unique_ptr<LearningRule>> learning_rules)
-            : loader_(std::move(loader)),
+            : loader_train_(std::move(loader_train)),
+              loader_test_(std::move(loader_test)),
               encoder_(std::move(encoder)),
               decoder_(std::move(decoder)),
               network_(std::move(network)),
@@ -46,7 +52,39 @@ namespace snn
 
         ~Engine() = default;
 
-        void run(const std::size_t epoch, const std::size_t max_tick = 50)
+        void test(const std::size_t max_tick, TestFn test_fn)
+        {
+            const static F32Buffer nd = F32Buffer();
+            float r = 0.0f;
+
+            loader_test_->reset();
+
+            for (std::size_t count = 0; loader_test_->next(); count++)
+            {
+                network_->reset();
+
+                const std::any row_data = loader_test_->get();
+                const std::vector<F32Buffer> input_data = encoder_->encode(row_data);
+                const std::size_t input_len = input_data.size();
+                std::vector<BitBuffer> output_data;
+
+                for (std::size_t tick = 0; tick < max_tick; ++tick)
+                {
+                    output_data.push_back(BitBuffer());
+                    network_->step(tick < input_len ? input_data[tick] : nd, output_data.back());
+                }
+
+                const std::any out_row_data = decoder_->decode(output_data);
+                r += test_fn(row_data, out_row_data);
+            }
+
+            r = r / static_cast<float>(loader_test_->len()) * 100.0f;
+
+            std::cout << "Accuracy :" << std::fixed << std::setprecision(2) << r << "%\n" << std::flush;
+            std::cout.unsetf(std::ios::fixed);
+        }
+
+        void train(const std::size_t max_tick, const std::size_t epoch)
         {
             const static F32Buffer nb = F32Buffer();
 
@@ -54,11 +92,11 @@ namespace snn
 
             for (std::size_t e = 0; e < epoch; ++e)
             {
-                loader_->reset();
+                loader_train_->reset();
 
                 std::size_t last_p = 0;
 
-                for (std::size_t count = 0; loader_->next(); count++)
+                for (std::size_t count = 0; loader_train_->next(); count++)
                 {
                     network_->reset();
 
@@ -67,7 +105,7 @@ namespace snn
                         lr->reset();
                     }
 
-                    const std::any row_data = loader_->get();
+                    const std::any row_data = loader_train_->get();
 
                     for (const auto &lr : learning_rules_)
                     {
@@ -97,7 +135,7 @@ namespace snn
                         lr->end(out_row_data);
                     }
 
-                    std::size_t current_p = (count * 100) / loader_->len();
+                    std::size_t current_p = (count * 100) / loader_train_->len();
 
                     if (current_p > last_p)
                     {
@@ -113,7 +151,7 @@ namespace snn
 
                         std::cout << "\r"
                                   << e << "/" << epoch << ", "
-                                  << count << "/" << loader_->len() << ", "
+                                  << count << "/" << loader_train_->len() << ", "
                                   << std::setw(3) << current_p << "%, "
                                   << std::setfill('0') << std::setw(2) << h << ":" << std::setw(2) << m << ":" << std::setw(2) << s
                                   << "          "
