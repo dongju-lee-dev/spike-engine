@@ -1,9 +1,9 @@
-# spike-engine 
+# 🧠 spike-engine 🎉 (ver 1.0)
 
-Roadmap
+### Technical Upgrade
+- Model load & Save
+- Mutli Thread
 
-1. MNIST
-
-2. Model load Save
-
-3. CartPole
+### Example Upgrade
+- MNIST
+- CartPole
