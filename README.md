@@ -21,8 +21,8 @@
 
 ### src/example
 - There are examples of how to use the engine.
-- cmake --build build --target mnist
-- cmake --build buidl --target cartpole
+- ./run.sh mnist
+- ./run.sh cartpole
 
 ## 🗺️ Roadmap
 
