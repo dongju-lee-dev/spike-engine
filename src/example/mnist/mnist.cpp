@@ -6,12 +6,8 @@ https://storage.googleapis.com/cvdf-datasets/mnist/t10k-images-idx3-ubyte.gz
 https://storage.googleapis.com/cvdf-datasets/mnist/t10k-labels-idx1-ubyte.gz
 */
 
-#include <any>
-#include <cstddef>
-#include <memory>
 #include <vector>
 
-#include "example/mnist/mnist.hpp"
 #include "snn/engine/engine.hpp"
 #include "snn/engine/engine_monitor.hpp"
 #include "snn/io/decoder/decoder_rate.hpp"
@@ -24,69 +20,65 @@ https://storage.googleapis.com/cvdf-datasets/mnist/t10k-labels-idx1-ubyte.gz
 #include "snn/synapse/synapse_dense.hpp"
 #include "snn/synapse/synapse_utils.hpp"
 
+#include "example/mnist/mnist.hpp"
+
 int main()
 {
-    constexpr std::size_t kInputSize = 28 * 28;
-    constexpr std::size_t kOutputSize = 10;
-    constexpr std::size_t kMaxTick = 50;
-    constexpr std::size_t kEpochs = 1;
+    auto loader_train = std::make_unique<MNISTLoader>("data/mnist/train-images-idx3-ubyte", "data/mnist/train-labels-idx1-ubyte");
+    auto loader_test = std::make_unique<MNISTLoader>("data/mnist/t10k-images-idx3-ubyte", "data/mnist/t10k-labels-idx1-ubyte");
 
-    auto train_loader = std::make_unique<MNISTLoader>(
-        "data/mnist/train-images-idx3-ubyte",
-        "data/mnist/train-labels-idx1-ubyte");
-    auto test_loader = std::make_unique<MNISTLoader>(
-        "data/mnist/t10k-images-idx3-ubyte",
-        "data/mnist/t10k-labels-idx1-ubyte");
-
-    auto encoder = std::make_unique<snn::RateEncoder<MNISTSample>>(
-        kMaxTick, 0.5f, 0.0f, 255.0f, 42);
+    auto encoder = std::make_unique<snn::RateEncoder<MNISTSample>>(50, 1.0f, 0.0f, 2.0f, 42);
     auto decoder = std::make_unique<snn::RateDecoder>();
+
+    auto lif_cfg = snn::LIFConfig{
+        .v_threshold = 1.0f,
+        .v_reset = 0.0f,
+        .decay = 1.0f,
+    };
 
     auto network = std::make_unique<snn::Network>();
 
-    const std::size_t in_id = network->add_neuron(
-        std::make_unique<snn::NeuronContext>(
-            std::make_unique<snn::LIFNeuron>(
-                kInputSize,
-                snn::LIFConfig{.v_threshold = 1.0f, .v_reset = 0.0f, .decay = 0.0f})));
+    auto nc_0 = std::make_unique<snn::NeuronContext>(std::make_unique<snn::LIFNeuron>(784, lif_cfg));
+    auto nc_1 = std::make_unique<snn::NeuronContext>(std::make_unique<snn::LIFNeuron>(1000, lif_cfg));
+    auto nc_2 = std::make_unique<snn::NeuronContext>(std::make_unique<snn::LIFNeuron>(500, lif_cfg));
+    auto nc_3 = std::make_unique<snn::NeuronContext>(std::make_unique<snn::LIFNeuron>(10, lif_cfg));
 
-    const std::size_t out_id = network->add_neuron(
-        std::make_unique<snn::NeuronContext>(
-            std::make_unique<snn::WTANeuron<snn::LIFNeuron>>(
-                snn::WTAConfig{.inhibition = 0.5f, .radius = 0},
-                kOutputSize,
-                snn::LIFConfig{.v_threshold = 1.0f, .v_reset = 0.0f, .decay = 0.9f})));
+    auto nid_0 = network->add_neuron(std::move(nc_0));
+    auto nid_1 = network->add_neuron(std::move(nc_1));
+    auto nid_2 = network->add_neuron(std::move(nc_2));
+    auto nid_3 = network->add_neuron(std::move(nc_3));
 
-    auto syn = std::make_unique<snn::DenseSynapse>(kInputSize, kOutputSize);
-    snn::init_uniform(*syn, 0.0f, 0.05f, 42);
+    auto sc_0 = std::make_unique<snn::SynapseContext>(std::make_unique<snn::DenseSynapse>(784, 1000), nid_0, nid_1);
+    auto sc_1 = std::make_unique<snn::SynapseContext>(std::make_unique<snn::DenseSynapse>(1000, 500), nid_1, nid_2);
+    auto sc_2 = std::make_unique<snn::SynapseContext>(std::make_unique<snn::DenseSynapse>(500, 10), nid_2, nid_3);
 
-    const std::size_t syn_id = network->add_synapse(
-        std::make_unique<snn::SynapseContext>(std::move(syn), in_id, out_id));
+    auto sid_0 = network->add_synapse(std::move(sc_0));
+    auto sid_1 = network->add_synapse(std::move(sc_1));
+    auto sid_2 = network->add_synapse(std::move(sc_2));
 
-    network->init();
+    auto lr = std::vector<std::unique_ptr<snn::LearningRule>>();
 
-    auto reward_fn = [](const std::any &in, const std::any &out) -> float
+    auto rstdp_cfg = snn::R_STDPConfig{
+        .tau_plus = 0.0f,
+        .tau_minus = 0.0f,
+        .tau_e = 0.0f,
+        .eta = 0.0f,
+        .w_min = 0.0f,
+        .w_max = 1.0f,
+    };
+
+    auto rstdp_fn = [](const std::any &in, const std::any &out) -> float
     {
         const auto &sample = std::any_cast<const MNISTSample &>(in);
         const auto pred = std::any_cast<std::size_t>(out);
         return (pred == sample.label) ? 1.0f : -1.0f;
     };
 
-    std::vector<std::unique_ptr<snn::LearningRule>> learning_rules;
-    learning_rules.push_back(
-        std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric>>(
-            network->get_neuron_context(in_id),
-            network->get_neuron_context(out_id),
-            network->get_synapse_context(syn_id),
-            reward_fn,
-            snn::R_STDPConfig{
-                .tau_plus = 20.0f,
-                .tau_minus = 20.0f,
-                .tau_e = 50.0f,
-                .eta = 0.005f,
-                .w_min = 0.0f,
-                .w_max = 1.0f,
-            }));
+    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric>>(network->get_neuron_context(nid_0), network->get_neuron_context(nid_1), network->get_synapse_context(sid_0), rstdp_fn, rstdp_cfg));
+    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric>>(network->get_neuron_context(nid_1), network->get_neuron_context(nid_2), network->get_synapse_context(sid_1), rstdp_fn, rstdp_cfg));
+    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric>>(network->get_neuron_context(nid_2), network->get_neuron_context(nid_3), network->get_synapse_context(sid_2), rstdp_fn, rstdp_cfg));
+
+    auto monitor = snn::EngineMonitor();
 
     auto test_fn = [](const std::any &in, const std::any &out) -> float
     {
@@ -95,25 +87,19 @@ int main()
         return (pred == sample.label) ? 1.0f : 0.0f;
     };
 
-    snn::EngineMonitor monitor;
+    auto state_fn = [&monitor](const snn::EngineState state)
+    {
+        monitor.render(state);
+    };
 
-    snn::EngineConfig cfg{
-        .epoch = kEpochs,
-        .max_tick = kMaxTick,
+    auto engine_cfg = snn::EngineConfig{
+        .epoch = 1,
+        .max_tick = 150,
         .test_fn = test_fn,
-        .state_fn = [&monitor](const snn::EngineState &state)
-        {
-            monitor.render(state);
-        }};
+        .state_fn = state_fn,
+    };
 
-    snn::Engine engine(
-        std::move(cfg),
-        std::move(train_loader),
-        std::move(test_loader),
-        std::move(encoder),
-        std::move(decoder),
-        std::move(network),
-        std::move(learning_rules));
+    auto engine = snn::Engine(engine_cfg, std::move(loader_train), std::move(loader_test), std::move(encoder), std::move(decoder), std::move(network), std::move(lr));
 
     engine.train();
     engine.test();

@@ -22,6 +22,7 @@ namespace snn
         Asymmetric,
         Symmetric,
     };
+    
     struct R_STDPConfig
     {
         float tau_plus = 0.0f;

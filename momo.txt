@@ -5,3 +5,375 @@
     - 2. 차례 : 정보의 위치 정보
     - n. 내용 : 네트워크 설정, 뉴런 설정, 시냅스 설정 + 가중치 등등 여러 데이터를 저장하고 있는다.
     - n + 1. 기타 : 부가적인 정보
+
+
+  ──────
+  1. 헤더 및 설정 구조체
+
+    #pragma once
+
+  • 같은 헤더가 여러 번 #include되더라도 한 번만 컴파일되도록 막습니다.
+
+    #include <algorithm>          // std::min, std::max
+    #include <atomic>             // std::atomic, memory_order_*
+    #include <condition_variable> // std::condition_variable (스레드 대기/깨우기)
+    #include <cstddef>            // std::size_t
+    #include <memory>             // std::unique_ptr
+    #include <mutex>              // std::mutex, std::lock_guard, std::unique_lock
+    #include <thread>             // std::thread, hardware_concurrency()
+    #include <vector>             // std::vector
+
+  • 모두 C++ 표준 라이브러리 헤더만 사용하므로 Linux/Windows에서 추가 의존성 없이 동작합니다.
+
+    struct ThreadPoolConfig
+    {
+        std::size_t num_threads = 0;
+    };
+
+  • 스레드 풀 초기화 시 넘기는 설정 구조체입니다.
+  • 0이면 시스템 코어 수 자동 감지, 1이면 싱글스레드(워커 생성 안 함), N이면 총 N개 스레드 사용을 뜻합니다.
+  ──────
+  2. 복사/이동 금지
+
+    ThreadPool(const ThreadPool &) = delete;
+    ThreadPool &operator=(const ThreadPool &) = delete;
+    ThreadPool(ThreadPool &&) = delete;
+    ThreadPool &operator=(ThreadPool &&) = delete;
+
+  • 싱글톤 객체이자 내부에 std::mutex, std::thread, std::condition_variable처럼 복사할 수 없는 자원을 갖고 있으므로 복사·이동을 명시적으로 금지합니다.
+  ──────
+  3. 싱글톤 초기화: init()
+
+    static bool init(ThreadPoolConfig cfg = {})
+    {
+        std::lock_guard<std::mutex> lock(init_mutex());
+
+  • 여러 스레드가 동시에 init()이나 instance()를 부를 수 있으므로 초기화 전용 뮤텍스를 잠급니다. 함수가 끝나면 자동으로 해제됩니다.
+
+        auto &ptr = storage();
+        if (ptr != nullptr)
+            return false;
+
+  • 이미 생성되어 있으면 덮어쓰지 않고 false를 반환해 "한 번만 생성" 규칙을 지킵니다.
+
+        ptr.reset(new ThreadPool(cfg));
+        fast_ptr().store(ptr.get(), std::memory_order_release);
+        return true;
+    }
+
+  • new ThreadPool(cfg)로 객체를 만들고 std::unique_ptr에 소유권을 넘깁니다. (ThreadPool 생성자가 private이라 std::make_unique 대신 new를 사용했습니다.)
+  • fast_ptr().store(..., release): 생성이 완전히 끝난 뒤의 포인터 주소를 atomic 변수에 공개합니다. release 덕분에 생성자 내부의 메모리 쓰기가 포인터 공개보다 뒤로 밀리지 않습니다(메모리 재배치 방지).
+  ──────
+  4. 싱글톤 조회: instance()
+
+    [[nodiscard]] static ThreadPool &instance()
+    {
+        ThreadPool *p = fast_ptr().load(std::memory_order_acquire);
+        if (p != nullptr)
+            return *p;
+
+  • 빠른 경로(fast path): 이미 초기화되었다면 뮤텍스를 전혀 잠그지 않고 atomic 읽기 한 번으로 바로 반환합니다.
+  • acquire는 위 store(..., release)와 짝을 이뤄, 생성자가 초기화한 모든 멤버 변수가 이 스레드에 올바르게 보이도록 보장합니다.
+
+        std::lock_guard<std::mutex> lock(init_mutex());
+        auto &ptr = storage();
+        if (ptr == nullptr)
+        {
+            ptr.reset(new ThreadPool(ThreadPoolConfig{}));
+            fast_ptr().store(ptr.get(), std::memory_order_release);
+        }
+        return *ptr;
+    }
+
+  • 느린 경로(최초 1회): p == nullptr이면 뮤텍스를 잠그고 다시 확인한 뒤(Double-Checked Locking), 여전히 비어 있으면 기본 설정(num_threads = 0)으로 생성합니다.
+  • 락을 기다리는 동안 다른 스레드가 먼저 만들어 버렸을 수도 있으므로 if (ptr == nullptr)를 한 번 더 확인합니다.
+  ──────
+  5. num_threads()
+
+    [[nodiscard]] std::size_t num_threads() const noexcept
+    {
+        return total_threads_;
+    }
+
+  • 실제 사용하는 총 스레드 수(호출 스레드 포함)를 반환합니다. [[nodiscard]]는 반환값을 실수로 버리면 컴파일러가 경고를 띄우게 합니다.
+  ──────
+  6. 핵심 함수: parallel_for()
+
+    template <typename Fn>
+    void parallel_for(std::size_t count, std::size_t min_chunk, Fn &&fn)
+    {
+        if (count == 0)
+            return;
+
+  • Fn &&fn: 람다, 함수 포인터, 함수 객체 등을 복사 없이 그대로 받기 위한 전달 참조(forwarding reference)입니다.
+  • 처리할 원소가 0개면 즉시 종료합니다.
+
+        if (workers_.empty() || min_chunk == 0 || count <= min_chunk || is_worker_thread_)
+        {
+            fn(0, count);
+            return;
+        }
+
+  • 아래 4가지 중 하나면 스레드를 깨우지 않고 현재 스레드에서 즉시 실행합니다:
+      1. workers_.empty(): num_threads == 1 (싱글스레드 모드)
+      2. min_chunk == 0: 잘못된 분할 크기 방어 (0으로 나누기 방지)
+      3. count <= min_chunk: 작업이 작아서 스레드 동기화 비용이 더 큰 경우
+      4. is_worker_thread_: 워커 스레드가 작업 중에 또 parallel_for를 부른 경우 (데드락 방지)
+
+
+        const std::size_t max_chunks = (count + min_chunk - 1) / min_chunk;
+        const std::size_t num_tasks = std::min(total_threads_, max_chunks);
+        if (num_tasks <= 1)
+        {
+            fn(0, count);
+            return;
+        }
+
+  • (count + min_chunk - 1) / min_chunk: 정수 올림 나눗셈으로 만들 수 있는 최대 청크 수입니다.
+  • num_tasks: 실제 스레드 수와 최대 청크 수 중 작은 값만 사용합니다. (예: 8코어여도 청크가 2개뿐이면 2개만 사용)
+
+        std::lock_guard<std::mutex> dispatch_lock(dispatch_mutex_);
+
+  • 혹시 외부의 서로 다른 스레드 2개가 동시에 parallel_for를 호출할 경우, 아래 멤버 변수(task_ctx_, count_ 등)가 서로 덮어씌워지지 않도록 한 번에 하나씩만 진입시킵니다.
+
+        const std::size_t active_workers = num_tasks - 1;
+        const std::size_t base = count / num_tasks;
+        const std::size_t rem = count % num_tasks;
+
+  • 호출 스레드가 청크 0을 맡으므로 깨울 워커 수는 num_tasks - 1개입니다.
+  • base: 모든 청크가 기본적으로 받는 원소 수.
+  • rem: 나누어떨어지지 않고 남은 원소 수 (앞쪽 rem개 청크에 1개씩 더 분배).
+
+        auto chunk_range = [&](std::size_t task_id, std::size_t &begin, std::size_t &end) noexcept
+        {
+            begin = task_id * base + std::min(task_id, rem);
+            end = begin + base + (task_id < rem ? 1 : 0);
+        };
+
+  • task_id번째 청크의 시작/끝 인덱스를 계산하는 작은 헬퍼 람다입니다.
+  • 예: count=10, num_tasks=3 → base=3, rem=1 → 청크0 [0,4), 청크1 [4,7), 청크2 [7,10).
+
+        auto thunk = [](void *ctx, std::size_t begin, std::size_t end)
+        {
+            (*static_cast<std::remove_reference_t<Fn> *>(ctx))(begin, end);
+        };
+
+  • void*로 받은 람다 주소를 원래 타입으로 복원해 호출하는 어댑터 함수 포인터입니다.
+  • std::function을 쓰지 않아 힙 할당이 없습니다.
+  • (참고: 앞서 작성한 코드에는 std::decay_t<Fn>을 썼는데, const 람다 참조 등을 고려하면 std::remove_reference_t<Fn>이 더 정확합니다.)
+
+        {
+            std::lock_guard<std::mutex> lock(work_mutex_);
+            task_ctx_ = &fn;
+            task_fn_ = thunk;
+            count_ = count;
+            num_tasks_ = num_tasks;
+            active_workers_ = active_workers;
+            remaining_ = active_workers;
+            ++generation_;
+        }
+
+  • work_mutex_로 보호된 상태에서 워커들이 읽을 작업 정보를 기록합니다.
+  • remaining_ = active_workers: 아직 끝나지 않은 워커 수로 초기화합니다.
+  • ++generation_: "새 작업이 등록되었다"는 세대 번호를 올립니다.
+  • 중괄호 }가 끝나는 즉시 work_mutex_가 풀립니다. (풀고 나서 notify_all()을 부르는 편이 워커가 깨어나자마자 다시 락에 막히는 현상을 줄여줍니다.)
+
+        work_cv_.notify_all();
+
+  • 대기 중인 모든 워커 스레드를 깨웁니다.
+
+        std::size_t self_begin = 0;
+        std::size_t self_end = 0;
+        chunk_range(0, self_begin, self_end);
+        fn(self_begin, self_end);
+
+  • 호출 스레드도 놀지 않고 청크 0을 즉시 직접 실행합니다.
+
+        std::unique_lock<std::mutex> lock(done_mutex_);
+        done_cv_.wait(lock, [this]() noexcept
+                      { return remaining_.load(std::memory_order_acquire) == 0; });
+
+  • condition_variable::wait는 내부적으로 락을 풀고 잠들었다가 깨어날 때 다시 락을 잡아야 하므로 lock_guard가 아닌 unique_lock을 씁니다.
+  • 두 번째 인자(조건 람다)가 true일 때만 탈출합니다. 이미 워커들이 먼저 끝나서 remaining_ == 0이면 잠들지 않고 곧바로 통과합니다.
+
+        task_ctx_ = nullptr;
+        task_fn_ = nullptr;
+    }
+
+  • 이제 모든 워커가 끝났으므로 스택을 가리키던 포인터를 안전하게 비우고 종료합니다.
+  ──────
+  7. 멤버 변수
+
+    using TaskThunk = void (*)(void *, std::size_t, std::size_t);
+
+  • void*와 [begin, end)를 받는 일반 함수 포인터 타입 별칭입니다.
+
+    std::size_t total_threads_;          // 총 스레드 수 (호출 스레드 포함)
+    std::vector<std::thread> workers_;   // 백그라운드 워커 스레드 목록 (size = total_threads_ - 1)
+    
+    std::mutex dispatch_mutex_;          // parallel_for 동시 진입 직렬화용
+    std::mutex work_mutex_;              // 작업 정보(generation_, task_*) 보호용
+    std::condition_variable work_cv_;    // 워커 스레드 대기/깨우기용
+    std::mutex done_mutex_;              // 완료 대기용
+    std::condition_variable done_cv_;    // 호출 스레드 대기/깨우기용
+    
+    bool stop_ = false;                  // 소멸자에서 워커 종료 신호
+    std::size_t generation_ = 0;         // 새 작업 도착 여부 판별용 세대 번호
+    
+    void *task_ctx_ = nullptr;           // 호출 스레드 스택에 있는 fn의 주소
+    TaskThunk task_fn_ = nullptr;        // fn을 호출할 함수 포인터
+    std::size_t count_ = 0;              // 전체 작업 범위 크기
+    std::size_t num_tasks_ = 0;          // 분할된 총 청크 수
+    std::size_t active_workers_ = 0;     // 이번 작업에 참여하는 워커 수
+    std::atomic<std::size_t> remaining_{0}; // 아직 완료되지 않은 워커 수
+    
+    inline static thread_local bool is_worker_thread_ = false;
+
+  • thread_local: 각 스레드마다 독립적으로 존재하는 변수입니다. 워커 스레드만 true로 설정해 중첩 parallel_for를 구분합니다.
+  ──────
+  8. 생성자
+
+    explicit ThreadPool(ThreadPoolConfig cfg)
+    {
+        const std::size_t hw = std::thread::hardware_concurrency();
+        const std::size_t resolved = (cfg.num_threads == 0)
+                                         ? std::max<std::size_t>(1, hw)
+                                         : cfg.num_threads;
+
+        total_threads_ = std::max<std::size_t>(1, resolved);
+
+  • hardware_concurrency()는 시스템에 따라 0(감지 실패)을 돌려줄 수 있으므로 std::max(1, hw)로 최소 1을 보장합니다.
+
+        if (total_threads_ > 1)
+        {
+            const std::size_t worker_count = total_threads_ - 1;
+            workers_.reserve(worker_count);
+            for (std::size_t i = 0; i < worker_count; ++i)
+            {
+                workers_.emplace_back([this, i]()
+                                      { worker_loop(i); });
+            }
+        }
+    }
+
+  • 총 2개 이상일 때만 total_threads_ - 1개의 워커를 생성해 각자에게 고유 번호 i(0, 1, 2, ...)를 넘겨 worker_loop(i)를 실행시킵니다.
+  ──────
+  9. 소멸자
+
+    ~ThreadPool()
+    {
+        if (workers_.empty())
+            return;
+    
+        {
+            std::lock_guard<std::mutex> lock(work_mutex_);
+            stop_ = true;
+        }
+        work_cv_.notify_all();
+    
+        for (auto &w : workers_)
+        {
+            if (w.joinable())
+                w.join();
+        }
+    }
+
+  • work_mutex_ 아래에서 stop_ = true로 바꾼 뒤 모든 워커를 깨웁니다.
+  • w.join()으로 모든 워커 스레드가 완전히 종료될 때까지 기다립니다. (join()을 안 하면 프로그램 종료 시 크래시가 납니다.)
+  ──────
+  10. 워커 루프: worker_loop()
+
+    void worker_loop(std::size_t worker_idx)
+    {
+        is_worker_thread_ = true;
+        std::size_t last_gen = 0;
+
+  • 이 스레드를 워커로 표시합니다.
+  • last_gen: 이 워커가 마지막으로 처리한 작업의 세대 번호입니다.
+
+        for (;;)
+        {
+            void *ctx = nullptr;
+            TaskThunk fn = nullptr;
+            std::size_t count = 0;
+            std::size_t num_tasks = 0;
+            std::size_t active_workers = 0;
+
+  • 매 루프마다 작업 정보를 로컬 변수로 복사해 올 준비를 합니다. (락을 잡는 시간을 최소화하기 위함)
+
+            {
+                std::unique_lock<std::mutex> lock(work_mutex_);
+                work_cv_.wait(lock, [this, last_gen]() noexcept
+                              { return stop_ || generation_ != last_gen; });
+    
+                if (stop_)
+                    return;
+    
+                last_gen = generation_;
+                ctx = task_ctx_;
+                fn = task_fn_;
+                count = count_;
+                num_tasks = num_tasks_;
+                active_workers = active_workers_;
+            }
+
+  • 종료 신호(stop_)가 오거나 새 작업(generation_ != last_gen)이 등록될 때까지 CPU를 쓰지 않고 잠듭니다.
+  • 깨어나면 last_gen을 갱신하고 작업 정보를 로컬 변수에 복사한 뒤 곧바로 work_mutex_를 풉니다.
+
+            if (worker_idx < active_workers && fn != nullptr)
+            {
+                const std::size_t task_id = worker_idx + 1;
+                const std::size_t base = count / num_tasks;
+                const std::size_t rem = count % num_tasks;
+                const std::size_t begin = task_id * base + std::min(task_id, rem);
+                const std::size_t end = begin + base + (task_id < rem ? 1 : 0);
+
+  • 이번 작업에 참여하는 워커만(worker_idx < active_workers) 실행합니다.
+  • task_id = worker_idx + 1: 청크 0은 호출 스레드가 맡았으므로 워커 0이 청크 1, 워커 1이 청크 2를 맡습니다.
+
+                try
+                {
+                    fn(ctx, begin, end);
+                }
+                catch (...)
+                {
+                    // 데드락 방지를 위해 remaining_ 감소는 반드시 수행
+                }
+
+  • 작업 중 예외가 터져도 아래 remaining_ 감소가 건너뛰어지지 않도록 막아, 호출 스레드가 영원히 대기하는 데드락을 방지합니다.
+
+                if (remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+                {
+                    std::lock_guard<std::mutex> done_lock(done_mutex_);
+                    done_cv_.notify_one();
+                }
+            }
+        }
+    }
+
+  • fetch_sub(1)은 빼기 전의 이전 값을 반환합니다.
+  • 이전 값이 1이었다는 뜻은 방금 빼서 0이 되었다(즉, 내가 마지막으로 끝난 워커다)는 의미이므로 이때만 done_cv_.notify_one()으로 호출 스레드를 깨웁니다.
+  • done_mutex_를 잠깐 잡는 이유는, 호출 스레드가 조건 확인(remaining_ == 0) 직후 잠들기 직전에 notify_one()이 지나가 버리는 lost wakeup(알림 유실)을 막기 위해서입니다.
+  ──────
+  11. 싱글톤 정적 저장소 헬퍼
+
+    static std::mutex &init_mutex()
+    {
+        static std::mutex m;
+        return m;
+    }
+
+    static std::unique_ptr<ThreadPool> &storage()
+    {
+        static std::unique_ptr<ThreadPool> instance;
+        return instance;
+    }
+
+    static std::atomic<ThreadPool *> &fast_ptr()
+    {
+        static std::atomic<ThreadPool *> ptr{nullptr};
+        return ptr;
+    }
+
+  • 헤더 전용(header-only) 라이브러리에서 정적 변수를 클래스 멤버로 선언하면 링크 오류가 나기 쉽습니다.
+  • 함수 안의 static 지역 변수(Meyers' Singleton 패턴)를 쓰면 여러 .cpp에서 이 헤더를 포함해도 인스턴스가 단 1개만 생성되도록 C++ 표준이 보장합니다.

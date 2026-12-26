@@ -4,10 +4,21 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-#include <string>
 #include <sstream>
+#include <string>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
 
 #include "snn/engine/engine.hpp"
 
@@ -20,6 +31,7 @@ namespace snn
             : last_state_(),
               line_open_(false)
         {
+            enable_ansi_escape();
         }
 
         void render(const EngineState &state)
@@ -66,23 +78,21 @@ namespace snn
             rate_ss << std::fixed << std::setprecision(1) << rate << " it/s";
             acc_ss << std::fixed << std::setprecision(1) << (state.accuracy * 100.0f) << '%';
 
-            const std::string right_before_acc =
+            const std::string right =
                 " " + pct_ss.str() +
                 " (" + std::to_string(state.sample) + " / " + std::to_string(state.total_sample) + ")" +
                 " | " + rate_ss.str() +
                 " | " + format_hms(state.elapsed_sec) + " < " + format_hms(eta) +
-                " | ";
-            const std::string acc_text = acc_ss.str();
+                " | " + acc_ss.str() + " ";
 
             const std::size_t term_w = terminal_width();
-            const std::size_t used_w = prefix.size() + 2 + right_before_acc.size() + acc_text.size();
+            const std::size_t used_w = prefix.size() + 2 + right.size();
             const std::size_t bar_w = (term_w > used_w + 5) ? (term_w - used_w) : 5;
 
             std::cout << '\r'
                       << prefix
                       << '[' << make_arrow_bar(ratio, bar_w) << ']'
-                      << right_before_acc
-                      << kBlue << acc_text << kReset
+                      << right
                       << "\033[K";
 
             if (is_complete)
@@ -99,19 +109,43 @@ namespace snn
         }
 
     private:
-        static constexpr const char *kReset = "\033[0m";
-        static constexpr const char *kGreen = "\033[32m";
-        static constexpr const char *kRed = "\033[31m";
-        static constexpr const char *kBlue = "\033[34m";
-
         EngineState last_state_;
         bool line_open_;
 
+        static void enable_ansi_escape() noexcept
+        {
+#ifdef _WIN32
+            HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+            if (hOut == INVALID_HANDLE_VALUE || hOut == nullptr)
+                return;
+
+            DWORD mode = 0;
+            if (!GetConsoleMode(hOut, &mode))
+                return;
+
+#ifdef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+            SetConsoleMode(hOut, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+#endif
+#endif
+        }
+
         [[nodiscard]] static std::size_t terminal_width() noexcept
         {
+#ifdef _WIN32
+            CONSOLE_SCREEN_BUFFER_INFO csbi{};
+            HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+            if (hOut != INVALID_HANDLE_VALUE && hOut != nullptr &&
+                GetConsoleScreenBufferInfo(hOut, &csbi))
+            {
+                const int cols = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+                if (cols > 0)
+                    return static_cast<std::size_t>(cols);
+            }
+#else
             struct winsize ws{};
             if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
                 return static_cast<std::size_t>(ws.ws_col);
+#endif
             return 80;
         }
 
@@ -134,42 +168,32 @@ namespace snn
             ratio = std::clamp(ratio, 0.0, 1.0);
 
             std::string bar;
-            bar.reserve(width * 3 + 32);
+            bar.reserve(width * 3);
 
             if (ratio >= 1.0)
             {
-                bar += kGreen;
                 for (std::size_t i = 0; i < width; ++i)
                     bar += "━";
-                bar += kReset;
                 return bar;
             }
 
             if (ratio <= 0.0)
             {
-                bar += kRed;
                 for (std::size_t i = 0; i < width; ++i)
                     bar += "─";
-                bar += kReset;
                 return bar;
             }
 
             const std::size_t filled = static_cast<std::size_t>(ratio * static_cast<double>(width));
             const std::size_t remain = (width > filled + 1) ? (width - filled - 1) : 0;
 
-            bar += kGreen;
             for (std::size_t i = 0; i < filled; ++i)
                 bar += "━";
             bar += "╸";
 
-            if (remain > 0)
-            {
-                bar += kRed;
-                for (std::size_t i = 0; i < remain; ++i)
-                    bar += "─";
-            }
+            for (std::size_t i = 0; i < remain; ++i)
+                bar += "─";
 
-            bar += kReset;
             return bar;
         }
     };
