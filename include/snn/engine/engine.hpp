@@ -103,6 +103,9 @@ namespace snn
                 for (std::size_t tick = 0; tick < cfg_.max_tick; ++tick)
                 {
                     network_->step(tick < input_data.size() ? input_data[tick] : null_buff_, out_buff_[tick]);
+
+                    if (tick >= input_data.size() && !network_->is_active())
+                        break;
                 }
 
                 const std::any out_row_data = decoder_->decode(out_buff_);
@@ -167,6 +170,9 @@ namespace snn
                         {
                             lr->step(tick);
                         }
+
+                        if (tick >= input_data.size() && !network_->is_active())
+                            break;
                     }
 
                     const std::any out_row_data = decoder_->decode(out_buff_);

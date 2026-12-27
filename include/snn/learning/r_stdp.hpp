@@ -34,7 +34,7 @@ namespace snn
         float w_max = 1.0f;
     };
 
-    template <R_STDPWeight weight, R_STDPMode mode>
+    template <R_STDPWeight weight, R_STDPMode mode, typename SynapseT>
     class R_STDP : public LearningRule
     {
     public:
@@ -55,6 +55,8 @@ namespace snn
         float a_minus_;
         float a_e_;
 
+        SynapseT *syn_;
+
         explicit R_STDP(
             NeuronContext &nc0, NeuronContext &nc1, SynapseContext &sc0, RewardFn reward_fn, R_STDPConfig cfg = {})
             : cfg_(cfg),
@@ -67,7 +69,8 @@ namespace snn
               sc0_e_(sc0_->synapse->weights().size(), 0.0f),
               a_plus_(cfg_.tau_plus > 0.0f ? std::exp(-1.0f / cfg_.tau_plus) : 0.0f),
               a_minus_(cfg_.tau_minus > 0.0f ? std::exp(-1.0f / cfg_.tau_minus) : 0.0f),
-              a_e_(cfg_.tau_e > 0.0f ? std::exp(-1.0f / cfg_.tau_e) : 0.0f)
+              a_e_(cfg_.tau_e > 0.0f ? std::exp(-1.0f / cfg_.tau_e) : 0.0f),
+              syn_(static_cast<SynapseT *>(sc0_->synapse.get()))
         {
         }
 
@@ -101,7 +104,7 @@ namespace snn
 
             nc0_->spike.for_each_true([&](std::size_t pre)
                                       {
-                    sc0_->synapse->for_each_post(pre, [&](std::size_t post, std::size_t wid)
+                    syn_->for_each_post(pre, [&](std::size_t post, std::size_t wid)
                     {
                         if constexpr (mode == R_STDPMode::Asymmetric)
                         {
@@ -117,7 +120,7 @@ namespace snn
 
             nc1_->spike.for_each_true([&](std::size_t post)
                                       {
-                    sc0_->synapse->for_each_pre(post, [&](std::size_t pre, std::size_t wid)
+                    syn_->for_each_pre(post, [&](std::size_t pre, std::size_t wid)
                     {
                         e[wid] += t0[pre];
                     });

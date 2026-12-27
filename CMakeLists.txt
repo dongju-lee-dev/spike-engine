@@ -16,13 +16,16 @@ target_include_directories(spike-engine INTERFACE include src)
 target_compile_options(spike-engine INTERFACE
     -stdlib=libc++
     -O3
-    -fopenmp-simd
+    -fopenmp
     -fvectorize
     -fslp-vectorize
     -Wall -Wextra -Wpedantic
 )
 
-target_link_options(spike-engine INTERFACE -stdlib=libc++)
+target_link_options(spike-engine INTERFACE 
+    -stdlib=libc++
+    -fopenmp
+)
 
 file(GLOB_RECURSE APP_SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 

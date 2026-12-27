@@ -27,7 +27,7 @@ int main()
     auto loader_train = std::make_unique<MNISTLoader>("data/mnist/train-images-idx3-ubyte", "data/mnist/train-labels-idx1-ubyte");
     auto loader_test = std::make_unique<MNISTLoader>("data/mnist/t10k-images-idx3-ubyte", "data/mnist/t10k-labels-idx1-ubyte");
 
-    auto encoder = std::make_unique<snn::RateEncoder<MNISTSample>>(50, 1.0f, 0.0f, 2.0f, 42);
+    auto encoder = std::make_unique<snn::RateEncoder<MNISTSample>>(50, 1.0f, 0.0f, 255.0f, 42);
     auto decoder = std::make_unique<snn::RateDecoder>();
 
     auto lif_cfg = snn::LIFConfig{
@@ -74,9 +74,9 @@ int main()
         return (pred == sample.label) ? 1.0f : -1.0f;
     };
 
-    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric>>(network->get_neuron_context(nid_0), network->get_neuron_context(nid_1), network->get_synapse_context(sid_0), rstdp_fn, rstdp_cfg));
-    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric>>(network->get_neuron_context(nid_1), network->get_neuron_context(nid_2), network->get_synapse_context(sid_1), rstdp_fn, rstdp_cfg));
-    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric>>(network->get_neuron_context(nid_2), network->get_neuron_context(nid_3), network->get_synapse_context(sid_2), rstdp_fn, rstdp_cfg));
+    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric, snn::DenseSynapse>>(network->get_neuron_context(nid_0), network->get_neuron_context(nid_1), network->get_synapse_context(sid_0), rstdp_fn, rstdp_cfg));
+    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric, snn::DenseSynapse>>(network->get_neuron_context(nid_1), network->get_neuron_context(nid_2), network->get_synapse_context(sid_1), rstdp_fn, rstdp_cfg));
+    lr.push_back(std::make_unique<snn::R_STDP<snn::R_STDPWeight::Add, snn::R_STDPMode::Asymmetric, snn::DenseSynapse>>(network->get_neuron_context(nid_2), network->get_neuron_context(nid_3), network->get_synapse_context(sid_2), rstdp_fn, rstdp_cfg));
 
     auto monitor = snn::EngineMonitor();
 

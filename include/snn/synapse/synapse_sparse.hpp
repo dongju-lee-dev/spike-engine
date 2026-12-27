@@ -54,7 +54,8 @@ namespace snn
                 } });
         }
 
-        void for_each_post_impl(std::size_t pre_id, SynapseCallback cb) override
+        template <typename F>
+        void for_each_post(std::size_t pre_id, F &&func)
         {
             const std::size_t start = o_[pre_id];
             const std::size_t end = o_[pre_id + 1];
@@ -63,11 +64,12 @@ namespace snn
 
             for (std::size_t idx = 0; idx < (end - start); ++idx)
             {
-                cb(row_i[idx], start + idx);
+                func(row_i[idx], start + idx);
             }
         }
 
-        void for_each_pre_impl(std::size_t post_id, SynapseCallback cb) override
+        template <typename F>
+        void for_each_pre(std::size_t post_id, F &&func)
         {
             const std::size_t start = o_post_[post_id];
             const std::size_t end = o_post_[post_id + 1];
@@ -77,7 +79,7 @@ namespace snn
 
             for (std::size_t idx = 0; idx < (end - start); ++idx)
             {
-                cb(row_i[idx], row_w[idx]);
+                func(row_i[idx], row_w[idx]);
             }
         }
 

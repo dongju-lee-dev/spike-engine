@@ -38,7 +38,7 @@ namespace snn
         float w_max = 1.0f;
     };
 
-    template <STDPKernel kernel, STDPWeight weight, STDPMode mode>
+    template <STDPKernel kernel, STDPWeight weight, STDPMode mode, typename SynapseT>
     class STDP : public LearningRule
     {
     public:
@@ -57,6 +57,8 @@ namespace snn
         float at_plus_;
         float at_minus_;
 
+        SynapseT *syn_;
+
         explicit STDP(NeuronContext &nc0, NeuronContext &nc1, SynapseContext &sc0, STDPConfig cfg = {})
             : cfg_(cfg),
               nc0_(&nc0),
@@ -69,7 +71,8 @@ namespace snn
               a_plus_(cfg_.tau_plus > 0.0f ? std::exp(-1.0f / cfg_.tau_plus) : 0.0f),
               a_minus_(cfg_.tau_minus > 0.0f ? std::exp(-1.0f / cfg_.tau_minus) : 0.0f),
               at_plus_(cfg_.tau_t_plus > 0.0f ? std::exp(-1.0f / cfg_.tau_t_plus) : 0.0f),
-              at_minus_(cfg_.tau_t_minus > 0.0f ? std::exp(-1.0f / cfg_.tau_t_minus) : 0.0f)
+              at_minus_(cfg_.tau_t_minus > 0.0f ? std::exp(-1.0f / cfg_.tau_t_minus) : 0.0f),
+              syn_(static_cast<SynapseT *>(sc0_->synapse.get()))
         {
         }
 
@@ -137,7 +140,7 @@ namespace snn
 
             nc0_->spike.for_each_true([&](std::size_t pre)
                                       {
-                    sc0_->synapse->for_each_post(pre, [&](std::size_t post, std::size_t wid)
+                    syn_->for_each_post(pre, [&](std::size_t post, std::size_t wid)
                     {
                         float tr = t1[post];
                         if constexpr (kernel == STDPKernel::Triplet)
@@ -163,7 +166,7 @@ namespace snn
 
             nc1_->spike.for_each_true([&](std::size_t post)
                                       {
-                    sc0_->synapse->for_each_pre(post, [&](std::size_t pre, std::size_t wid)
+                    syn_->for_each_pre(post, [&](std::size_t pre, std::size_t wid)
                     {
                         float tr = t0[pre];
                         if constexpr (kernel == STDPKernel::Triplet)

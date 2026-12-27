@@ -39,25 +39,27 @@ namespace snn
                 } });
         }
 
-        void for_each_post_impl(std::size_t pre_id, SynapseCallback cb) override
+        template <typename F>
+        void for_each_post(std::size_t pre_id, F &&func)
         {
             const std::size_t base_w_idx = pre_id * post_;
             const std::size_t n_post = post_;
 
             for (std::size_t post_id = 0; post_id < n_post; ++post_id)
             {
-                cb(post_id, base_w_idx + post_id);
+                func(post_id, base_w_idx + post_id);
             }
         }
 
-        void for_each_pre_impl(std::size_t post_id, SynapseCallback cb) override
+        template <typename F>
+        void for_each_pre(std::size_t post_id, F &&func)
         {
             const std::size_t n_pre = pre_;
             const std::size_t stride = post_;
 
             for (std::size_t pre_id = 0; pre_id < n_pre; ++pre_id)
             {
-                cb(pre_id, pre_id * stride + post_id);
+                func(pre_id, pre_id * stride + post_id);
             }
         }
 
